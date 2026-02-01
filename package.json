@@ -15,7 +15,7 @@
       "package.json"
     ],
     "directories": {
-      "output": "dist_electron_build"
+      "output": "dist_release"
     },
     "mac": {
       "target": [
@@ -52,6 +52,7 @@
   "dependencies": {
     "firebase": "^10.8.0",
     "framer-motion": "^12.29.2",
+    "fs-extra": "^11.2.0",
     "lucide-react": "^0.563.0",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
@@ -70,7 +71,6 @@
     "cross-env": "^7.0.3",
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3",
-    "fs-extra": "^11.2.0",
     "postcss": "^8.4.32",
     "tailwindcss": "^3.4.0",
     "typescript": "~5.8.2",

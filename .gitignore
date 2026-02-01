@@ -233,3 +233,8 @@ dist_electron/
 dist_electron_build/
 
 release/
+
+dist_electron/
+dist_electron_build/
+dist_release/
+release/
