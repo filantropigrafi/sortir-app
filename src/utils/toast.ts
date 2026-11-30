@@ -1,13 +1,17 @@
-import toast from 'react-hot-toast';
+import toast from "react-hot-toast";
 
-export type ToastKind = 'success' | 'error' | 'info';
+export type ToastKind = "success" | "error" | "info";
 
 interface ToastOptions {
   id?: string;
   duration?: number;
 }
 
-export function showToast(message: string, kind: ToastKind = 'info', options: ToastOptions = {}) {
+export function showToast(
+  message: string,
+  kind: ToastKind = "info",
+  options: ToastOptions = {},
+) {
   if (!message) return;
 
   const toastOptions = {
@@ -15,12 +19,12 @@ export function showToast(message: string, kind: ToastKind = 'info', options: To
     duration: options.duration || 2000, // Default duration 2s
   };
 
-  if (kind === 'success') {
+  if (kind === "success") {
     toast.success(message, toastOptions);
     return;
   }
 
-  if (kind === 'error') {
+  if (kind === "error") {
     toast.error(message, toastOptions);
     return;
   }

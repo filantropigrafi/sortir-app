@@ -238,3 +238,6 @@ dist_electron/
 dist_electron_build/
 dist_release/
 release/
+
+# Isolated QA build output
+.qa/

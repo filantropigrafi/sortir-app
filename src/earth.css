@@ -1,0 +1,210 @@
+﻿/* Filantropi Earth surfaces and photo review interactions. */
+:root {
+  color: #3e3027;
+  background: #f8f5f1;
+  --accent: #79583f;
+  --ink: #3e3027;
+  --muted: #79695c;
+  --line: #e5dcd2;
+}
+.button.primary {
+  background: #79583f;
+  border-color: #79583f;
+}
+.button.primary:hover:not(:disabled) {
+  background: #63452f;
+}
+.brand strong,
+.gallery-intro h1 {
+  color: #4b392c;
+}
+.brand-mark {
+  background: #efe4d8;
+  border-color: #e1d0bf;
+  color: #79583f;
+}
+.auth-story {
+  background: #4b392d;
+}
+.auth-story .brand-mark {
+  background: #674d39;
+  border-color: #896c53;
+  color: #eadac8;
+}
+.photo-card.is-selected {
+  border-color: #947255;
+  box-shadow: 0 0 0 1px #947255;
+}
+.photo-check.checked,
+.photo-compare.active {
+  background: #79583f;
+}
+.gallery-navigation {
+  scroll-margin-top: 20px;
+}
+.photo-note-details {
+  margin-top: 12px;
+  color: #514032;
+  font-size: 13px;
+}
+.photo-note-details > strong,
+.official-photo-note > strong {
+  display: block;
+  font-size: 11px;
+  color: #87705a;
+  margin-bottom: 5px;
+}
+.photo-note-details p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.official-photo-note {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #e5dcd2;
+}
+.admin-note-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.admin-note-card {
+  display: grid;
+  grid-template-columns: 108px minmax(0, 1fr);
+  gap: 18px;
+  border: 1px solid #e5dcd2;
+  padding: 16px;
+  border-radius: 10px;
+  background: #fcfaf7;
+}
+.admin-note-card > button {
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  overflow: hidden;
+  height: 108px;
+  background: #eee5db;
+}
+.admin-note-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.touch-preview {
+  touch-action: pinch-zoom;
+  user-select: none;
+  overflow: hidden;
+}
+.touch-preview.is-zoomed {
+  touch-action: pan-x pan-y pinch-zoom;
+  overflow: auto;
+}
+.preview-drag-layer {
+  position: absolute;
+  inset: 0;
+  transition:
+    transform 0.2s ease-out,
+    opacity 0.2s ease-out;
+}
+.preview-slide {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.preview-slide.from-right {
+  animation: preview-from-right 0.24s ease-out;
+}
+.preview-slide.from-left {
+  animation: preview-from-left 0.24s ease-out;
+}
+.touch-preview .preview-full-image {
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+  opacity: 1;
+  transition:
+    opacity 0.2s ease,
+    transform 0.15s ease;
+}
+.touch-preview .preview-full-image.not-ready {
+  opacity: 0;
+}
+.touch-preview .preview-blur-image {
+  position: absolute;
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+  filter: blur(12px);
+  opacity: 0.65;
+  pointer-events: none;
+}
+.preview-load-indicator {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: #fffaf1eb;
+  color: #604a35;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.preview-gesture-hint {
+  font-size: 11px;
+  color: #88705a;
+  margin-top: 9px;
+  text-align: center;
+}
+@keyframes preview-from-right {
+  from {
+    transform: translateX(12%);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes preview-from-left {
+  from {
+    transform: translateX(-12%);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@media (max-width: 640px) {
+  .admin-note-card {
+    grid-template-columns: 74px minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+  .admin-note-card > button {
+    height: 85px;
+  }
+  .preview-actions {
+    flex-wrap: wrap;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .preview-slide.from-right,
+  .preview-slide.from-left {
+    animation: none;
+  }
+  .preview-drag-layer,
+  .touch-preview .preview-full-image {
+    transition: none;
+  }
+}

@@ -1,729 +1,1033 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { fileSorterService } from '../services/fileSorter';
-import { showToast } from '../utils/toast';
-import { ChevronLeft, ChevronRight, Grid, Eye, ZoomIn, ZoomOut, RotateCw, Search, FolderOpen, Check, X, HelpCircle, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  FolderOpen,
+  Grid2X2,
+  HelpCircle,
+  Maximize,
+  RefreshCw,
+  RotateCw,
+  Search,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import toast from "react-hot-toast";
+import { fileSorterService } from "../services/fileSorter";
+import type { LocalPhoto } from "../types/index";
+import LocalThumbnailSidebar from "./LocalThumbnailSidebar";
+import LocalPhotoPreview, { LocalPhotoThumbnail } from "./LocalPhotoPreview";
+import { csvCell, downloadBlob } from "../utils/export";
+import Brand from "./ui/Brand";
+import Modal from "./ui/Modal";
+import {
+  analyzeImageUrl,
+  recommendPhotos,
+  similarGroups,
+  type PhotoAnalysis,
+} from "../utils/photoAnalysis";
 
-interface ManualSorterProps {
-  onBack: () => void;
-}
-
-interface FileItem {
-  name: string;
-  url: string;
-  size?: number;
-  modified?: Date;
-}
-
-const ManualSorter: React.FC<ManualSorterProps> = ({ onBack }) => {
-  // Basic States
-  const [localFolder, setLocalFolder] = useState<string | null>(null);
-  const [files, setFiles] = useState<FileItem[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [selectedNames, setSelectedNames] = useState<Set<string>>(() => new Set());
-  const [loading, setLoading] = useState(false);
-  const [imageLoading, setImageLoading] = useState(false);
-  const [imageError, setImageError] = useState<string | null>(null);
-
-  // UI States
-  const [viewMode, setViewMode] = useState<'preview' | 'grid'>('preview');
-  const [zoomLevel, setZoomLevel] = useState(1);
-  const [rotation, setRotation] = useState(0);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<'name' | 'date'>('name');
-  const [showHelp, setShowHelp] = useState(false);
-  const [filmstripVisible, setFilmstripVisible] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [autoMoveEnabled, setAutoMoveEnabled] = useState(false);
-  const [imageDimensions, setImageDimensions] = useState({ width: 0, height: 0 });
-  const [containerDimensions, setContainerDimensions] = useState({ width: 0, height: 0 });
-  
-  // Refs
-  const autoMoveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const lastActiveFileNameRef = useRef<string | null>(null);
-  const prevFilteredFilesRef = useRef<FileItem[]>([]);
-
-  // Folder Selection
-  const handlePickFolder = useCallback(async () => {
-    setLoading(true);
-    try {
-      const path = await fileSorterService.pickLocalFolder();
-      if (!path) return;
-
-      const realFiles = await fileSorterService.readLocalFolder(path);
-      if (realFiles.length > 0) {
-        setLocalFolder(path);
-        setFiles(realFiles);
-        setCurrentIndex(0);
-        setSelectedNames(new Set());
-        setSearchQuery('');
-        
-        showToast(`Loaded ${realFiles.length} files from ${path.split('\\').pop() || path}`);
-      } else {
-        showToast('No supported image files found in folder.');
-      }
-    } catch (error) {
-      console.error('Error picking folder:', error);
-      showToast('Failed to load folder. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+export default function ManualSorter({ onBack }: { onBack: () => void }) {
+  const [folder, setFolder] = useState(""),
+    [files, setFiles] = useState<LocalPhoto[]>([]),
+    [selected, setSelected] = useState<string[]>([]);
+  const [page, setPage] = useState(0);
+  const pageSize = 60;
+  const [selectionFilter, setSelectionFilter] = useState("all");
+  const [sortOrder, setSortOrder] = useState("name");
+  const [autoAdvance, setAutoAdvance] = useState(false);
+  const [actualPixels, setActualPixels] = useState(false);
+  const [jump, setJump] = useState("");
+  const [storageWarning, setStorageWarning] = useState("");
+  const [canUndo, setCanUndo] = useState(false);
+  const selectedRef = useRef<string[]>([]);
+  const history = useRef<string[][]>([]);
+  const changeSelection = useCallback((update: (old: string[]) => string[]) => {
+    const old = selectedRef.current;
+    const next = update(old);
+    history.current = [...history.current.slice(-19), old];
+    selectedRef.current = next;
+    setSelected(next);
+    setCanUndo(true);
   }, []);
-
-  // Refresh Folder
-  const refreshFolder = useCallback(async () => {
-    if (!localFolder) return;
-    
-    setIsRefreshing(true);
+  const undoSelection = useCallback(() => {
+    const old = history.current.pop();
+    if (!old) return;
+    selectedRef.current = old;
+    setSelected(old);
+    setCanUndo(history.current.length > 0);
+  }, []);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  useEffect(() => {
+    if (!folder) return;
     try {
-      const realFiles = await fileSorterService.readLocalFolder(localFolder);
-      if (realFiles.length > 0) {
-        setFiles(realFiles);
-        // Adjust index is handled by effect
-        showToast(`Refreshed ${realFiles.length} files`);
-      }
-    } catch (error) {
-      console.error('Error refreshing folder:', error);
-      showToast('Failed to refresh folder.');
-    } finally {
-      setIsRefreshing(false);
-    }
-  }, [localFolder]);
-
-  // Search & Filter
-  const filteredFiles = useMemo(() => {
-    let filtered = [...files]; // Create a copy to avoid mutation
-
-    if (searchQuery) {
-      filtered = filtered.filter(file => 
-        file.name.toLowerCase().includes(searchQuery.toLowerCase())
+      localStorage.setItem(`sortir:local:${folder}`, JSON.stringify(selected));
+      setStorageWarning("");
+    } catch {
+      setStorageWarning(
+        "Pilihan belum tersimpan di perangkat. Ekspor daftar sebelum menutup aplikasi.",
       );
     }
-
-    filtered.sort((a, b) => {
-      if (sortBy === 'name') {
-        return a.name.localeCompare(b.name);
-      } else {
-        return (a.modified?.getTime() || 0) - (b.modified?.getTime() || 0);
+  }, [folder, selected]);
+  const [query, setQuery] = useState(""),
+    [index, setIndex] = useState(0),
+    [grid, setGrid] = useState(false);
+  const [zoom, setZoom] = useState(1),
+    [rotation, setRotation] = useState(0),
+    [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(""),
+    [dialog, setDialog] = useState<"help" | "move" | "recommend" | null>(null),
+    [error, setError] = useState("");
+  const [analysis, setAnalysis] = useState<PhotoAnalysis[]>([]),
+    [analyzing, setAnalyzing] = useState(false),
+    [analysisProgress, setAnalysisProgress] = useState(0);
+  const [analysisFilter, setAnalysisFilter] = useState("all"),
+    [minSharpness, setMinSharpness] = useState(80);
+  const analysisRun = useRef(0);
+  const abortAnalysis = useRef<AbortController | null>(null);
+  useEffect(() => () => abortAnalysis.current?.abort(), []);
+  const analysisMap = useMemo(
+    () => new Map(analysis.map((item) => [item.id, item])),
+    [analysis],
+  );
+  const groups = useMemo(() => similarGroups(analysis), [analysis]);
+  const groupMap = useMemo(
+    () =>
+      new Map(
+        groups.flatMap((group, index) =>
+          group.map((id) => [id, index + 1] as const),
+        ),
+      ),
+    [groups],
+  );
+  const recommendations = useMemo(
+    () => recommendPhotos(analysis, minSharpness),
+    [analysis, minSharpness],
+  );
+  const analyze = async () => {
+    abortAnalysis.current?.abort();
+    const runId = ++analysisRun.current;
+    const controller = new AbortController();
+    abortAnalysis.current = controller;
+    setAnalyzing(true);
+    setAnalysisProgress(0);
+    setError("");
+    const results: PhotoAnalysis[] = [...analysis];
+    const done = new Set(results.map((item) => item.id));
+    let completed = results.length;
+    setAnalysisProgress(completed);
+    let failed = 0;
+    for (const file of files) {
+      if (done.has(file.name)) continue;
+      if (controller.signal.aborted) break;
+      try {
+        results.push(
+          await analyzeImageUrl(
+            file.name,
+            file.thumbnailUrl || file.url,
+            AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+          ),
+        );
+      } catch {
+        failed++;
       }
-    });
-
-    return filtered;
-  }, [files, searchQuery, sortBy]);
-
-  // Derived State
-  const currentFile = useMemo(() => filteredFiles[currentIndex], [filteredFiles, currentIndex]);
-  const isSelected = useMemo(() => !!currentFile && selectedNames.has(currentFile.name), [currentFile, selectedNames]);
-
-  // Maintain Selection/Index on Filter Change & History
-  useEffect(() => {
-    const listChanged = prevFilteredFilesRef.current !== filteredFiles;
-
-    if (listChanged) {
-      if (filteredFiles.length === 0) {
-        lastActiveFileNameRef.current = null;
-        setCurrentIndex(0);
-      } else if (lastActiveFileNameRef.current) {
-        // Try to find the last active file in the new list
-        const newIndex = filteredFiles.findIndex(f => f.name === lastActiveFileNameRef.current);
-        if (newIndex !== -1) {
-          if (newIndex !== currentIndex) {
-            setCurrentIndex(newIndex);
-          }
-          // Found it, ref remains valid
-        } else {
-          // Not found, snap to nearest bounds
-          let safeIndex = currentIndex;
-          if (safeIndex >= filteredFiles.length) {
-            safeIndex = Math.max(0, filteredFiles.length - 1);
-            setCurrentIndex(safeIndex);
-          }
-          // Update ref to the new file at this index
-          lastActiveFileNameRef.current = filteredFiles[safeIndex].name;
-        }
-      } else {
-        // No last active file, ensure bounds
-        if (currentIndex >= filteredFiles.length) {
-          setCurrentIndex(Math.max(0, filteredFiles.length - 1));
-        }
-        // Initialize ref
-        if (filteredFiles.length > 0) {
-          const safeIndex = Math.min(currentIndex, filteredFiles.length - 1);
-          lastActiveFileNameRef.current = filteredFiles[safeIndex].name;
-        }
-      }
-      prevFilteredFilesRef.current = filteredFiles;
-    } else {
-      // List didn't change, just navigation
-      if (currentFile) {
-        lastActiveFileNameRef.current = currentFile.name;
+      completed++;
+      if (completed % 10 === 0 || completed === files.length) {
+        if (runId !== analysisRun.current) return;
+        setAnalysisProgress(completed);
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
       }
     }
-  }, [filteredFiles, currentIndex, currentFile]);
-
-  // Navigation
-  const handlePrev = useCallback(() => {
-    setCurrentIndex(prev => Math.max(0, prev - 1));
-  }, []);
-
-  const handleNext = useCallback(() => {
-    setCurrentIndex(prev => Math.min(filteredFiles.length - 1, prev + 1));
-  }, [filteredFiles.length]);
-
-  const goToIndex = useCallback((index: number) => {
-    if (index >= 0 && index < filteredFiles.length) {
-      setCurrentIndex(index);
-      setImageLoading(true);
-      setImageError(null);
-    }
-  }, [filteredFiles.length]);
-
-  // Move Single File
-  const moveSingleFile = useCallback(async (fileName: string) => {
-    if (!localFolder) return;
-
-    try {
-      const result = await fileSorterService.autoSort(localFolder, [fileName]);
-      if (result.success) {
-        showToast(`Moved ${fileName} to FILE_SORTED`, 'success', { id: 'single-move-success' });
-        
-        // Remove from files list
-        setFiles(prev => prev.filter(f => f.name !== fileName));
-        
-        // Remove from selection if present
-        setSelectedNames(prev => {
-          const next = new Set(prev);
-          next.delete(fileName);
-          return next;
-        });
-
-      } else {
-        showToast(`Failed to move ${fileName}: ${result.error}`);
-      }
-    } catch (error) {
-      console.error('Error moving file:', error);
-      showToast(`Failed to move ${fileName}`);
-    }
-  }, [localFolder]);
-
-  // Selection with Auto-Move
-  const toggleSelect = useCallback(() => {
-    if (!currentFile) return;
-
-    // Clear any pending auto-move
-    if (autoMoveTimeoutRef.current) {
-      clearTimeout(autoMoveTimeoutRef.current);
-      autoMoveTimeoutRef.current = null;
-    }
-
-    setSelectedNames(prev => {
-      const next = new Set(prev);
-      if (next.has(currentFile.name)) {
-        next.delete(currentFile.name);
-      } else {
-        next.add(currentFile.name);
-        
-        // Auto-move if enabled
-        if (autoMoveEnabled) {
-          autoMoveTimeoutRef.current = setTimeout(() => {
-            moveSingleFile(currentFile.name);
-          }, 500);
-        }
-      }
-      return next;
-    });
-  }, [currentFile, autoMoveEnabled, moveSingleFile]);
-
-  // Cleanup timeout on unmount
-  useEffect(() => {
-    return () => {
-      if (autoMoveTimeoutRef.current) {
-        clearTimeout(autoMoveTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  // Export
-  const handleExport = useCallback(async () => {
-    if (!localFolder) return;
-
-    if (selectedNames.size === 0) {
-      showToast('Please select at least 1 file to move.');
-      return;
-    }
-
-    const result = await fileSorterService.autoSort(
-      localFolder,
-      Array.from(selectedNames)
+    if (runId !== analysisRun.current) return;
+    setAnalysisProgress(completed);
+    setAnalysis(results);
+    setAnalyzing(false);
+    if (failed)
+      setError(
+        `${failed} preview gagal dianalisis. Rekomendasi hanya memakai foto yang berhasil dibaca.`,
+      );
+  };
+  const closeDialog = useCallback(() => setDialog(null), []);
+  const recommendationSet = useMemo(
+    () => new Set(recommendations),
+    [recommendations],
+  );
+  const sortedFiles = useMemo(() => {
+    const collator = new Intl.Collator("id", { numeric: true });
+    return [...files].sort(
+      (a, b) =>
+        (sortOrder === "newest"
+          ? (b.modified || 0) - (a.modified || 0)
+          : sortOrder === "size"
+            ? (b.size || 0) - (a.size || 0)
+            : 0) || collator.compare(a.name, b.name),
     );
-
-    if (result.success) {
-      showToast(`Moved ${result.moved} files to FILE_SORTED folder.`);
-      // Remove moved files
-      const movedSet = selectedNames;
-      setFiles(prev => prev.filter(f => !movedSet.has(f.name)));
-      setSelectedNames(new Set());
-    } else {
-      showToast(`Export failed: ${result.error}`);
-    }
-  }, [localFolder, selectedNames]);
-
-  // Image Controls
-  const resetImageControls = useCallback(() => {
-    setZoomLevel(1);
-    setRotation(0);
-    setContainerDimensions({ width: 0, height: 0 }); // Force re-measure if needed, though usually not
-  }, []);
-
-  const zoomIn = useCallback(() => setZoomLevel(prev => Math.min(prev + 0.5, 5)), []);
-  const zoomOut = useCallback(() => setZoomLevel(prev => Math.max(prev - 0.5, 1)), []); // Min zoom 1 (fit)
-  const rotateRight = useCallback(() => setRotation(prev => (prev + 90) % 360), []);
-
-  // Keyboard Shortcuts
+  }, [files, sortOrder]);
+  const filtered = useMemo(
+    () =>
+      sortedFiles
+        .filter(
+          (file) =>
+            /\.jpe?g$/i.test(file.name) &&
+            file.name.toLowerCase().includes(query.toLowerCase()),
+        )
+        .filter(
+          (file) =>
+            (selectionFilter === "all" ||
+              (selectionFilter === "selected"
+                ? selectedSet.has(file.name)
+                : !selectedSet.has(file.name))) &&
+            (analysisFilter === "all" ||
+              (analysisFilter === "similar"
+                ? groupMap.has(file.name)
+                : analysisFilter === "recommended"
+                  ? recommendationSet.has(file.name)
+                  : analysisFilter === "soft"
+                    ? analysisMap.has(file.name) &&
+                      analysisMap.get(file.name)!.sharpness < minSharpness
+                    : analysisMap.has(file.name) &&
+                      (analysisMap.get(file.name)!.exposure || 0) < 25)),
+        ),
+    [
+      sortedFiles,
+      query,
+      analysisFilter,
+      groupMap,
+      recommendationSet,
+      analysisMap,
+      minSharpness,
+      selectionFilter,
+      selectedSet,
+    ],
+  );
+  const active = filtered[Math.min(index, Math.max(0, filtered.length - 1))];
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, pageCount - 1);
+  const pageFiles = filtered.slice(
+    safePage * pageSize,
+    (safePage + 1) * pageSize,
+  );
+  const activeIndex = Math.min(index, Math.max(0, filtered.length - 1));
   useEffect(() => {
-    if (!localFolder) return;
-
-    const handleKey = (e: KeyboardEvent) => {
-      if ([' ', 'Enter', 'ArrowLeft', 'ArrowRight', 'Escape', 'g', 'p', 'h', 'z', 'r', 'f', 'a'].includes(e.key)) {
-        e.preventDefault();
-      }
-
-      switch (e.key) {
-        case 'ArrowRight':
-          handleNext();
-          break;
-        case 'ArrowLeft':
-          handlePrev();
-          break;
-        case 'Enter':
-          toggleSelect();
-          handleNext();
-          break;
-        case ' ':
-          toggleSelect();
-          break;
-        case 'g':
-          setViewMode('grid');
-          break;
-        case 'p':
-          setViewMode('preview');
-          break;
-        case 'h':
-          setShowHelp(prev => !prev);
-          break;
-        case 'z':
-          if (e.ctrlKey || e.metaKey) {
-            setZoomLevel(prev => prev === 1 ? 2 : prev === 2 ? 1 : 1);
-          }
-          break;
-        case 'r':
-          setRotation(prev => (prev + 90) % 360);
-          break;
-        case 'f':
-          resetImageControls(); // F now resets to Fit (Zoom 1)
-          break;
-        case 'a':
-          setAutoMoveEnabled(prev => !prev);
-          break;
-        case 'Escape':
-          setShowHelp(false);
-          break;
-      }
-    };
-
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [localFolder, handleNext, handlePrev, toggleSelect, resetImageControls]);
-
-  // Image State
-  useEffect(() => {
-    setImageLoading(true);
-    setImageError(null);
-  }, [currentIndex, currentFile]); // Depend on currentFile too
-
-  // Ref callback for container dimensions
-  const containerRef = useCallback((node: HTMLDivElement | null) => {
-    if (node) {
-      const rect = node.getBoundingClientRect();
-      setContainerDimensions(prev => {
-        // Only update if changed significantly to avoid loops
-        if (Math.abs(prev.width - (rect.width - 64)) < 1 && Math.abs(prev.height - (rect.height - 64)) < 1) {
-            return prev;
+    setPage(0);
+    setIndex(0);
+  }, [query, selectionFilter, sortOrder, analysisFilter]);
+  const toggle = useCallback(
+    (name: string) =>
+      changeSelection((items) =>
+        items.includes(name)
+          ? items.filter((item) => item !== name)
+          : [...items, name],
+      ),
+    [changeSelection],
+  );
+  const markActive = useCallback(
+    (choose: boolean) => {
+      if (!active) return;
+      changeSelection((old) =>
+        choose
+          ? [...new Set([...old, active.name])]
+          : old.filter((name) => name !== active.name),
+      );
+      // When the active item disappears through a filter, the next item already occupies its index.
+      if (autoAdvance && selectionFilter === "all")
+        setIndex((old) => Math.min(filtered.length - 1, old + 1));
+    },
+    [active, autoAdvance, selectionFilter, filtered.length, changeSelection],
+  );
+  const exportList = (format: "txt" | "csv") => {
+    const chosen = files.filter((file) => selectedSet.has(file.name));
+    const text =
+      format === "txt"
+        ? chosen.map((file) => file.name).join("\r\n")
+        : "\uFEFF" +
+          [
+            ["Nama file", "Ukuran byte"],
+            ...chosen.map((file) => [file.name, file.size || 0]),
+          ]
+            .map((row) => row.map(csvCell).join(","))
+            .join("\r\n");
+    downloadBlob(
+      new Blob([text], {
+        type:
+          format === "txt"
+            ? "text/plain;charset=utf-8"
+            : "text/csv;charset=utf-8",
+      }),
+      `pilihan-sortir.${format}`,
+    );
+  };
+  const load = async (path?: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      const picked = path || (await fileSorterService.pickLocalFolder());
+      if (!picked) return;
+      const items = await fileSorterService.readLocalFolder(picked);
+      analysisRun.current++;
+      abortAnalysis.current?.abort();
+      setAnalyzing(false);
+      setAnalysis([]);
+      setAnalysisFilter("all");
+      setFolder(picked);
+      setFiles(items.filter((file) => /\.jpe?g$/i.test(file.name)));
+      setIndex(0);
+      setQuery("");
+      setPage(0);
+      setSelectionFilter("all");
+      setActualPixels(false);
+      const available = new Set(items.map((item) => item.name));
+      let restored: string[] = [];
+      if (path) restored = selectedRef.current;
+      else {
+        try {
+          const saved: unknown = JSON.parse(
+            localStorage.getItem(`sortir:local:${picked}`) || "[]",
+          );
+          if (Array.isArray(saved))
+            restored = saved.filter(
+              (name): name is string => typeof name === "string",
+            );
+        } catch {
+          /* Ignore invalid recovery data, never touch source files. */
         }
-        return { 
-          width: rect.width - 64, // Subtract padding
-          height: rect.height - 64 
-        };
-      });
+      }
+      const valid = [
+        ...new Set(restored.filter((name) => available.has(name))),
+      ];
+      selectedRef.current = valid;
+      setSelected(valid);
+      history.current = [];
+      setCanUndo(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
     }
-  }, []);
-
-  // Empty State
-  if (!localFolder) {
-    return (
-      <div className="h-screen bg-gray-50 flex flex-col items-center justify-center p-10">
-        <button onClick={onBack} className="absolute top-10 left-10 text-gray-600 hover:text-gray-900">
-          ← Back
-        </button>
-
-        <div className="text-center max-w-lg">
-          <div className="w-24 h-24 bg-white rounded-full flex items-center justify-center mx-auto mb-8 shadow-lg">
-            <FolderOpen className="w-12 h-12 text-gray-400" />
-          </div>
-
-          <h1 className="text-4xl font-bold text-gray-900 mb-4">Photo Sorter</h1>
-          <p className="text-gray-600 mb-8">Select a folder to start sorting your photos</p>
-
+  };
+  useEffect(() => {
+    setZoom(1);
+    setRotation(0);
+    setActualPixels(false);
+  }, [folder, active?.name]);
+  useEffect(() => {
+    if (!folder || dialog) return;
+    const key = (event: KeyboardEvent) => {
+      if (
+        (event.target as HTMLElement).closest(
+          "input,textarea,select,[contenteditable=true]",
+        )
+      )
+        return;
+      if (
+        (event.key === " " || event.key === "Enter") &&
+        (event.target as HTMLElement).closest("button")
+      )
+        return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setIndex((old) => Math.max(0, old - 1));
+      }
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        setIndex((old) => Math.max(0, Math.min(filtered.length - 1, old + 1)));
+      }
+      if (event.key === " " && active) {
+        event.preventDefault();
+        if (autoAdvance) markActive(!selectedSet.has(active.name));
+        else toggle(active.name);
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        undoSelection();
+      }
+      if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "p")
+        markActive(true);
+      if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "x")
+        markActive(false);
+      if (event.key === "Home") {
+        event.preventDefault();
+        setIndex(0);
+        setPage(0);
+      }
+      if (event.key === "End") {
+        event.preventDefault();
+        setIndex(Math.max(0, filtered.length - 1));
+        setPage(pageCount - 1);
+      }
+      if (event.key.toLowerCase() === "g") setGrid((value) => !value);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [
+    folder,
+    dialog,
+    active,
+    filtered.length,
+    toggle,
+    autoAdvance,
+    markActive,
+    selectedSet,
+    undoSelection,
+    pageCount,
+  ]);
+  return (
+    <div className="studio-app local-sorter-app">
+      <header className="app-header">
+        <div className="button-row">
           <button
-            onClick={handlePickFolder}
-            disabled={loading}
-            className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white px-8 py-4 rounded-lg font-medium transition-colors"
+            className="icon-button"
+            onClick={onBack}
+            aria-label="Kembali ke dashboard"
           >
-            {loading ? 'Loading...' : 'Select Folder'}
+            <ArrowLeft size={20} />
+          </button>
+          <Brand subtitle="Sortir file komputer" />
+        </div>
+        <button className="button" onClick={() => setDialog("help")}>
+          <HelpCircle size={17} />
+          Panduan
+        </button>
+      </header>
+      <main className="client-content">
+        <div className="gallery-intro">
+          <div>
+            <p className="eyebrow">Seleksi lokal</p>
+            <h1>Sortir foto di komputer.</h1>
+            <p>Tinjau foto dan pindahkan file pilihan ke folder FILE_SORTED.</p>
+          </div>
+          <button
+            className="button primary"
+            disabled={busy || !window.electron}
+            onClick={() => load()}
+          >
+            <FolderOpen size={18} />
+            {folder ? "Ganti folder" : "Pilih folder foto"}
           </button>
         </div>
-      </div>
-    );
-  }
-
-  // Help Modal
-  const renderHelpModal = () => (
-    showHelp && (
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-        <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-xl font-bold text-gray-900">Keyboard Shortcuts</h2>
-            <button onClick={() => setShowHelp(false)} className="text-gray-400 hover:text-gray-600">
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-          
-          <div className="space-y-2">
-            {[
-              { key: '← →', desc: 'Previous/Next photo' },
-              { key: 'Space', desc: 'Select/Unselect' },
-              { key: 'Enter', desc: 'Select & Next' },
-              { key: 'G', desc: 'Grid view' },
-              { key: 'P', desc: 'Preview mode' },
-              { key: 'F', desc: 'Auto-fit image' },
-              { key: 'A', desc: 'Toggle auto-move' },
-              { key: 'Ctrl+Z', desc: 'Zoom (50% → 100% → 200%)' },
-              { key: 'R', desc: 'Rotate 90°' },
-              { key: 'H', desc: 'Show help' },
-            ].map(({ key, desc }) => (
-              <div key={key} className="flex justify-between py-2 border-b border-gray-100">
-                <span className="font-mono text-sm bg-gray-100 px-2 py-1 rounded">{key}</span>
-                <span className="text-sm text-gray-600">{desc}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    )
-  );
-
-  return (
-    <div className="h-screen bg-gray-50 flex flex-col">
-      {/* Header */}
-      <div className="bg-white border-b border-gray-200 px-6 py-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button onClick={onBack} className="p-2 hover:bg-gray-100 rounded-lg">
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <div className="flex items-center gap-2">
-              <FolderOpen className="w-5 h-5 text-gray-400" />
-              <div>
-                <div className="text-xs text-gray-500 uppercase">Folder</div>
-                <div className="text-sm font-medium truncate max-w-xs">
-                  {localFolder.split('\\').pop() || localFolder}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-6">
-            <div className="text-center">
-              <div className="text-xs text-gray-500">Selected</div>
-              <div className="text-xl font-bold text-blue-600">{selectedNames.size}</div>
-            </div>
-            <div className="text-center">
-              <div className="text-xs text-gray-500">Progress</div>
-              <div className="text-xl font-bold">{filteredFiles.length > 0 ? currentIndex + 1 : 0}/{filteredFiles.length}</div>
-            </div>
-            <button
-              onClick={handleExport}
-              disabled={selectedNames.size === 0}
-              className="bg-green-600 hover:bg-green-700 disabled:bg-gray-300 text-white px-6 py-2 rounded-lg font-medium transition-colors"
-            >
-              Move Selected ({selectedNames.size})
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Toolbar */}
-      <div className="bg-white border-b border-gray-200 px-6 py-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setViewMode(viewMode === 'preview' ? 'grid' : 'preview')}
-              className={`p-2 rounded-lg ${viewMode === 'preview' ? 'bg-blue-100 text-blue-600' : 'bg-gray-100 text-gray-600'}`}
-            >
-              {viewMode === 'preview' ? <Eye className="w-4 h-4" /> : <Grid className="w-4 h-4" />}
-            </button>
-            
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search files..."
-                className="pl-10 pr-4 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm w-64"
-              />
-            </div>
-
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              className="px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm"
-            >
-              <option value="name">Sort by Name</option>
-              <option value="date">Sort by Date</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={refreshFolder}
-              disabled={isRefreshing}
-              className="p-2 bg-gray-100 hover:bg-gray-200 disabled:opacity-50 rounded-lg"
-            >
-              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-            </button>
-            
-            <button
-              onClick={() => setAutoMoveEnabled(!autoMoveEnabled)}
-              className={`px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                autoMoveEnabled ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              Auto-Move: {autoMoveEnabled ? 'ON' : 'OFF'}
-            </button>
-            
-            <button
-              onClick={() => setShowHelp(true)}
-              className="p-2 bg-gray-100 hover:bg-gray-200 rounded-lg"
-            >
-              <HelpCircle className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Content */}
-      <div className="flex-1 flex overflow-hidden">
-        {viewMode === 'preview' ? (
-          /* Preview Mode */
-          <div className="flex-1 flex">
-            {/* Filmstrip */}
-            {filmstripVisible && (
-              <div className="w-16 bg-gray-900 border-r border-gray-800 overflow-y-auto">
-                <div className="p-1 space-y-1">
-                  {filteredFiles.map((file, index) => (
-                    <div
-                      key={file.name}
-                      onClick={() => goToIndex(index)}
-                      className={`relative aspect-square bg-gray-800 rounded cursor-pointer ${
-                        index === currentIndex ? 'ring-2 ring-blue-500' : ''
-                      } ${selectedNames.has(file.name) ? 'ring-2 ring-green-500' : ''}`}
-                    >
-                      <img
-                        src={file.url}
-                        alt={file.name}
-                        className="w-full h-full object-cover"
-                        loading="lazy"
-                      />
-                      {index === currentIndex && (
-                        <div className="absolute inset-0 bg-blue-500/20" />
-                      )}
-                      <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent p-1">
-                        <span className="text-white text-xs font-bold">{index + 1}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Preview Area */}
-            <div className="flex-1 flex flex-col">
-              <div className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <button onClick={handlePrev} className="p-2 hover:bg-gray-100 rounded-lg">
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button onClick={handleNext} className="p-2 hover:bg-gray-100 rounded-lg">
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={() => setFilmstripVisible(!filmstripVisible)}
-                    className={`p-2 rounded-lg ${filmstripVisible ? 'bg-blue-100 text-blue-600' : 'bg-gray-100 text-gray-600'}`}
-                  >
-                    <Grid className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button onClick={zoomOut} className="p-2 hover:bg-gray-100 rounded-lg">
-                    <ZoomOut className="w-4 h-4" />
-                  </button>
-                  <span className="text-sm font-medium min-w-12 text-center">
-                    {Math.round(zoomLevel * 100)}%
-                  </span>
-                  <button onClick={zoomIn} className="p-2 hover:bg-gray-100 rounded-lg">
-                    <ZoomIn className="w-4 h-4" />
-                  </button>
-                  <button onClick={resetImageControls} className="p-2 hover:bg-gray-100 rounded-lg" title="Auto-fit (F)">
-                    <Grid className="w-4 h-4" />
-                  </button>
-                  <button onClick={rotateRight} className="p-2 hover:bg-gray-100 rounded-lg">
-                    <RotateCw className="w-4 h-4" />
-                  </button>
-                  <button onClick={resetImageControls} className="p-2 hover:bg-gray-100 rounded-lg">
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div 
-                className="flex-1 bg-gray-100 flex items-center justify-center p-4 relative overflow-hidden"
-                ref={containerRef}
-              >
-                {currentFile && (
-                  <div className="relative w-full h-full flex items-center justify-center">
-                    {imageLoading && (
-                      <div className="absolute inset-0 flex items-center justify-center z-10">
-                        <div className="w-16 h-16 border-4 border-gray-200 border-t-gray-600 rounded-full animate-spin"></div>
-                      </div>
-                    )}
-                    
-                    {imageError ? (
-                      <div className="text-center p-8 bg-white rounded-lg shadow-lg max-w-md">
-                        <X className="w-16 h-16 text-red-500 mx-auto mb-4" />
-                        <h3 className="text-lg font-bold text-gray-900 mb-2">Image Error</h3>
-                        <p className="text-sm text-gray-600 mb-4">{imageError}</p>
-                        <button 
-                          onClick={() => {
-                            setImageError(null);
-                            setImageLoading(true);
-                          }}
-                          className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium"
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    ) : (
-                      <img
-                        key={currentFile.url}
-                        src={currentFile.url}
-                        onLoad={(e) => {
-                          setImageLoading(false);
-                          const img = e.target as HTMLImageElement;
-                          setImageDimensions({ 
-                            width: img.naturalWidth, 
-                            height: img.naturalHeight 
-                          });
-                        }}
-                        onError={() => {
-                          setImageLoading(false);
-                          setImageError(`Failed to load: ${currentFile.name}`);
-                        }}
-                        className={`max-w-full max-h-full object-contain shadow-xl transition-transform duration-200 ease-out ${
-                          imageLoading ? 'opacity-0' : 'opacity-100'
-                        } ${isSelected ? 'ring-4 ring-blue-500' : ''}`}
-                        style={{
-                          transform: `scale(${zoomLevel}) rotate(${rotation}deg)`,
-                        }}
-                      />
-                    )}
-                    
-                    {/* File Info */}
-                    <div className="absolute top-4 left-4 bg-white/90 backdrop-blur px-3 py-2 rounded-lg shadow">
-                      <div className="text-xs font-bold text-gray-800 truncate max-w-xs">
-                        {currentFile.name}
-                      </div>
-                      {currentFile.size && (
-                        <div className="text-xs text-gray-600">
-                          {(currentFile.size / 1024 / 1024).toFixed(1)} MB
-                        </div>
-                      )}
-                      {imageDimensions.width > 0 && (
-                        <div className="text-xs text-gray-500">
-                          {imageDimensions.width} × {imageDimensions.height}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Auto-Move Indicator */}
-                    {autoMoveEnabled && (
-                      <div className="absolute top-4 right-4 bg-green-100 text-green-700 px-3 py-1 rounded-full text-xs font-medium">
-                        AUTO-MOVE ON
-                      </div>
-                    )}
-
-                    {/* Selection Indicator */}
-                    {isSelected && (
-                      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-blue-600 p-4 rounded-full shadow-xl">
-                        <Check className="w-8 h-8 text-white" />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : (
-          /* Grid View */
-          <div className="flex-1 bg-gray-100 p-6 overflow-y-auto">
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
-              {filteredFiles.map((file, index) => (
-                <div
-                  key={file.name}
-                  onClick={() => {
-                    goToIndex(index);
-                    setViewMode('preview');
-                  }}
-                  className={`relative aspect-square bg-white rounded-lg overflow-hidden cursor-pointer shadow-md hover:shadow-lg transition-shadow ${
-                    selectedNames.has(file.name) ? 'ring-2 ring-green-500' : ''
-                  }`}
-                >
-                  <img
-                    src={file.url}
-                    alt={file.name}
-                    className="w-full h-full object-cover"
-                    loading="lazy"
-                  />
-                  <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent p-2">
-                    <p className="text-white text-xs truncate">{file.name}</p>
-                  </div>
-                  
-                  {selectedNames.has(file.name) && (
-                    <div className="absolute top-2 right-2 w-6 h-6 bg-green-500 rounded-full flex items-center justify-center">
-                      <Check className="w-4 h-4 text-white" />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+        {!window.electron && (
+          <div className="notice warning">
+            Sortir file lokal hanya tersedia di aplikasi desktop studio.
           </div>
         )}
-      </div>
-
-      {/* Help Modal */}
-      {renderHelpModal()}
+        {storageWarning && (
+          <div className="notice warning" role="status">
+            {storageWarning}
+          </div>
+        )}
+        {error && (
+          <div className="notice warning" role="alert">
+            {error}
+          </div>
+        )}
+        {folder && (
+          <>
+            <div className="notice path-text">
+              <FolderOpen size={17} />
+              {folder}
+            </div>
+            <div className="gallery-toolbar">
+              <label className="search-field">
+                <Search size={18} />
+                <input
+                  placeholder="Cari nama file…"
+                  aria-label="Cari file lokal"
+                  value={query}
+                  onChange={(event) => {
+                    setQuery(event.target.value);
+                    setIndex(0);
+                  }}
+                />
+              </label>
+              <button
+                className="button"
+                onClick={() => {
+                  setGrid(!grid);
+                  setPage(Math.floor(activeIndex / pageSize));
+                }}
+              >
+                <Grid2X2 size={18} />
+                {grid ? "Preview" : "Grid"}
+              </button>
+              <button
+                className="icon-button"
+                disabled={busy}
+                onClick={() => load(folder)}
+                aria-label="Muat ulang folder"
+              >
+                <RefreshCw size={18} />
+              </button>
+              <button
+                className="button primary"
+                disabled={busy || !selected.length}
+                onClick={() => setDialog("move")}
+              >
+                Pindahkan {selected.length} pilihan
+              </button>
+            </div>
+            <details className="local-tools-panel">
+              <summary>
+                Alat seleksi{" "}
+                <span>Filter, pilih massal, undo, ekspor dan pintasan</span>
+              </summary>
+              <section
+                className="selection-tools local-batch-tools"
+                aria-label="Alat sortir"
+              >
+                <div className="button-row">
+                  <label>
+                    Tampilkan{" "}
+                    <select
+                      aria-label="Filter pilihan lokal"
+                      value={selectionFilter}
+                      onChange={(event) =>
+                        setSelectionFilter(event.target.value)
+                      }
+                    >
+                      <option value="all">Semua foto</option>
+                      <option value="selected">Sudah dipilih</option>
+                      <option value="unselected">Belum dipilih</option>
+                    </select>
+                  </label>
+                  <label>
+                    Urutan{" "}
+                    <select
+                      aria-label="Urutan foto lokal"
+                      value={sortOrder}
+                      onChange={(event) => setSortOrder(event.target.value)}
+                    >
+                      <option value="name">Nama file</option>
+                      <option value="newest">Terbaru</option>
+                      <option value="size">Ukuran terbesar</option>
+                    </select>
+                  </label>
+                  <label className="local-check-label">
+                    <input
+                      type="checkbox"
+                      checked={autoAdvance}
+                      onChange={(event) => setAutoAdvance(event.target.checked)}
+                    />{" "}
+                    Otomatis lanjut setelah memilih
+                  </label>
+                </div>
+                <div className="button-row">
+                  <button
+                    className="button small"
+                    disabled={!pageFiles.length || busy}
+                    onClick={() =>
+                      changeSelection((old) => [
+                        ...new Set([
+                          ...old,
+                          ...pageFiles.map((file) => file.name),
+                        ]),
+                      ])
+                    }
+                  >
+                    Pilih halaman ini ({pageFiles.length})
+                  </button>
+                  <button
+                    className="button small"
+                    disabled={!filtered.length || busy}
+                    onClick={() => {
+                      const names = new Set(filtered.map((file) => file.name));
+                      changeSelection((old) =>
+                        old.filter((name) => !names.has(name)),
+                      );
+                    }}
+                  >
+                    Batalkan pilihan hasil filter
+                  </button>
+                  <button
+                    className="button small"
+                    disabled={!filtered.length || busy}
+                    onClick={() => {
+                      const names = new Set(filtered.map((file) => file.name));
+                      changeSelection((old) => [
+                        ...old.filter((name) => !names.has(name)),
+                        ...filtered
+                          .filter((file) => !selectedSet.has(file.name))
+                          .map((file) => file.name),
+                      ]);
+                    }}
+                  >
+                    Balik pilihan hasil filter
+                  </button>
+                  <button
+                    className="button small"
+                    disabled={!canUndo || busy}
+                    onClick={undoSelection}
+                  >
+                    Urungkan pilihan
+                  </button>
+                  <button
+                    className="button small"
+                    disabled={!selected.length}
+                    onClick={() => exportList("txt")}
+                  >
+                    Ekspor TXT
+                  </button>
+                  <button
+                    className="button small"
+                    disabled={!selected.length}
+                    onClick={() => exportList("csv")}
+                  >
+                    Ekspor CSV
+                  </button>
+                </div>
+                <form
+                  className="button-row"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const target = Math.max(
+                      0,
+                      Math.min(filtered.length - 1, Number(jump) - 1),
+                    );
+                    if (!Number.isFinite(target)) return;
+                    setIndex(target);
+                    setPage(Math.floor(target / pageSize));
+                  }}
+                >
+                  <label>
+                    Lompat ke foto{" "}
+                    <input
+                      aria-label="Nomor foto tujuan"
+                      type="number"
+                      min="1"
+                      max={Math.max(1, filtered.length)}
+                      value={jump}
+                      onChange={(event) => setJump(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    className="button small"
+                    disabled={!filtered.length || !jump}
+                  >
+                    Buka
+                  </button>
+                  <span className="helper">
+                    P: pilih / X: batalkan / Ctrl+Z: undo / Home/End:
+                    awal/akhir. Pilihan disimpan otomatis di perangkat.
+                  </span>
+                </form>
+              </section>
+            </details>
+            <details className="local-tools-panel">
+              <summary>
+                Seleksi otomatis{" "}
+                <span>
+                  {analyzing
+                    ? `Menganalisis ${analysisProgress}/${files.length}`
+                    : `${analysis.length} dari ${files.length} foto dianalisis`}
+                </span>
+              </summary>
+              <section className="selection-tools">
+                <div className="button-row">
+                  <button
+                    className="button"
+                    disabled={analyzing || busy || !files.length}
+                    onClick={analyze}
+                  >
+                    {analyzing
+                      ? `Menganalisis ${analysisProgress}/${files.length}...`
+                      : "Analisis kemiripan & ketajaman"}
+                  </button>
+                  {analyzing && (
+                    <button
+                      className="button"
+                      onClick={() => abortAnalysis.current?.abort()}
+                    >
+                      Hentikan
+                    </button>
+                  )}
+                  <button
+                    className="button primary"
+                    disabled={!analysis.length || analyzing || busy}
+                    onClick={() => setDialog("recommend")}
+                  >
+                    Tinjau seleksi otomatis ({recommendations.length})
+                  </button>
+                </div>
+                <div className="filter-chips">
+                  {[
+                    ["all", "Semua JPEG"],
+                    ["similar", "Foto mirip"],
+                    ["soft", "Kurang tajam"],
+                    ["dark", "Terlalu gelap"],
+                    ["recommended", "Rekomendasi"],
+                  ].map(([id, label]) => (
+                    <button
+                      key={id}
+                      className={analysisFilter === id ? "active" : ""}
+                      onClick={() => {
+                        setAnalysisFilter(id);
+                        setIndex(0);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <label>
+                  Ambang ketajaman{" "}
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={minSharpness}
+                    onChange={(event) =>
+                      setMinSharpness(
+                        Math.max(
+                          0,
+                          Math.min(10000, Number(event.target.value)),
+                        ),
+                      )
+                    }
+                  />
+                </label>
+                <p className="helper">
+                  Hanya JPG/JPEG ditampilkan. RAW pasangan tetap ikut
+                  dipindahkan berdasarkan nama. Analisis meninjau seluruh folder
+                  secara bertahap; dapat dihentikan dan dilanjutkan. Sistem
+                  memilih yang paling tajam per kelompok mirip, dan menandai
+                  pencahayaan ekstrem. Tinjau hasil sebelum menerapkannya; file
+                  tidak dipindahkan otomatis.
+                </p>
+              </section>
+            </details>
+            <div className="results-line">
+              <span>
+                {filtered.length} file · {selected.length} dipilih
+              </span>
+              <span>Panah: pindah foto · Spasi: pilih</span>
+            </div>
+            {grid && (
+              <div className="local-pagination" aria-label="Halaman grid">
+                <button
+                  className="button"
+                  disabled={safePage === 0}
+                  onClick={() => setPage(safePage - 1)}
+                >
+                  Halaman sebelumnya
+                </button>
+                <label>
+                  Halaman{" "}
+                  <select
+                    aria-label="Pilih halaman grid"
+                    value={safePage}
+                    onChange={(event) => setPage(Number(event.target.value))}
+                  >
+                    {Array.from({ length: pageCount }, (_, page) => (
+                      <option key={page} value={page}>
+                        {page + 1}
+                      </option>
+                    ))}
+                  </select>{" "}
+                  dari {pageCount}
+                </label>
+                <button
+                  className="button"
+                  disabled={safePage >= pageCount - 1}
+                  onClick={() => setPage(safePage + 1)}
+                >
+                  Halaman berikutnya
+                </button>
+                <span className="helper">
+                  60 foto per halaman; seluruh {filtered.length} foto dapat
+                  diakses.
+                </span>
+              </div>
+            )}
+            {grid ? (
+              <div className="photo-grid">
+                {pageFiles.map((file, position) => (
+                  <article
+                    className={`photo-card ${selectedSet.has(file.name) ? "is-selected" : ""}`}
+                    key={file.name}
+                  >
+                    <div className="photo-image">
+                      <button
+                        className="photo-open"
+                        onClick={() => {
+                          setIndex(safePage * pageSize + position);
+                          setGrid(false);
+                        }}
+                        aria-label={`Lihat ${file.name}`}
+                      >
+                        <LocalPhotoThumbnail
+                          key={`${file.url}/${file.modified}`}
+                          src={file.thumbnailUrl || file.url}
+                          name={file.name}
+                        />
+                      </button>
+                      <button
+                        className={`photo-check ${selectedSet.has(file.name) ? "checked" : ""}`}
+                        aria-label={`Pilih ${file.name}`}
+                        aria-pressed={selectedSet.has(file.name)}
+                        onClick={() => toggle(file.name)}
+                      >
+                        <Check size={18} />
+                      </button>
+                    </div>
+                    <div className="photo-caption">
+                      <p>{file.name}</p>
+                      {analysisMap.has(file.name) && (
+                        <small>
+                          {groupMap.has(file.name)
+                            ? `Grup ${groupMap.get(file.name)} - `
+                            : ""}
+                          Ketajaman{" "}
+                          {Math.round(analysisMap.get(file.name)!.sharpness)}
+                        </small>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : active ? (
+              <div className="local-review-layout">
+                <LocalThumbnailSidebar
+                  files={filtered}
+                  activeIndex={activeIndex}
+                  selected={selectedSet}
+                  onOpen={setIndex}
+                  onToggle={toggle}
+                />
+                <section className="local-preview">
+                  <LocalPhotoPreview
+                    key={`${folder}/${active.name}/${active.modified}/${active.url}`}
+                    src={active.url}
+                    actualSize={actualPixels}
+                    name={active.name}
+                    zoom={zoom}
+                    rotation={rotation}
+                  />
+                  <div className="preview-actions">
+                    <div className="button-row">
+                      <button
+                        className="icon-button"
+                        disabled={activeIndex === 0}
+                        onClick={() => setIndex(Math.max(0, activeIndex - 1))}
+                        aria-label="Foto sebelumnya"
+                      >
+                        <ChevronLeft />
+                      </button>
+                      <span>
+                        {activeIndex + 1}/{filtered.length}
+                      </span>
+                      <button
+                        className="icon-button"
+                        disabled={activeIndex >= filtered.length - 1}
+                        onClick={() =>
+                          setIndex(
+                            Math.min(filtered.length - 1, activeIndex + 1),
+                          )
+                        }
+                        aria-label="Foto berikutnya"
+                      >
+                        <ChevronRight />
+                      </button>
+                    </div>
+                    <p>{active.name}</p>
+                    <button
+                      className={`button ${selectedSet.has(active.name) ? "primary" : ""}`}
+                      onClick={() =>
+                        autoAdvance
+                          ? markActive(!selectedSet.has(active.name))
+                          : toggle(active.name)
+                      }
+                    >
+                      <Check size={18} />
+                      {selectedSet.has(active.name) ? "Dipilih" : "Pilih foto"}
+                    </button>
+                  </div>
+                  <div className="button-row">
+                    <span className="local-original-label">
+                      JPEG resolusi asli
+                    </span>
+                    <button
+                      className={`button small ${actualPixels ? "primary" : ""}`}
+                      onClick={() => {
+                        setActualPixels(true);
+                        setZoom(1);
+                      }}
+                    >
+                      100% (1:1)
+                    </button>
+                    <button
+                      className="icon-button"
+                      onClick={() => setZoom(Math.max(1, zoom - 0.5))}
+                      aria-label="Perkecil"
+                    >
+                      <ZoomOut size={18} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      onClick={() => setZoom(Math.min(4, zoom + 0.5))}
+                      aria-label="Perbesar"
+                    >
+                      <ZoomIn size={18} />
+                    </button>
+                    <button
+                      className="icon-button"
+                      onClick={() => setRotation((rotation + 90) % 360)}
+                      aria-label="Putar foto"
+                    >
+                      <RotateCw size={18} />
+                    </button>
+                    <button
+                      className="button small"
+                      onClick={() => {
+                        setZoom(1);
+                        setActualPixels(false);
+                        setRotation(0);
+                      }}
+                    >
+                      <Maximize size={16} />
+                      Sesuaikan layar
+                    </button>
+                  </div>
+                </section>
+              </div>
+            ) : (
+              <div className="empty">
+                <p>Tidak ada file yang cocok.</p>
+              </div>
+            )}
+            {progress && (
+              <div className="notice" role="status">
+                {progress}
+              </div>
+            )}
+          </>
+        )}
+        {!folder && (
+          <div className="empty">
+            <FolderOpen size={40} />
+            <h2>Mulai dari folder foto</h2>
+            <p>
+              Hanya JPG/JPEG ditampilkan sebagai preview. RAW tidak ditampilkan,
+              tetapi pasangan dengan nama sama ikut disortir setelah konfirmasi.
+            </p>
+          </div>
+        )}
+      </main>
+      {dialog === "help" && (
+        <Modal title="Panduan sortir lokal" onClose={closeDialog}>
+          <ol className="help-list">
+            <li>
+              Pilih folder sumber, lalu tinjau foto melalui preview atau grid.
+            </li>
+            <li>
+              Gunakan panah kiri/kanan untuk berpindah, dan Spasi untuk memilih.
+              Tekan G untuk mengganti grid. P memilih foto, X membatalkan
+              pilihan, Ctrl+Z mengurungkan, dan Home/End menuju awal/akhir.
+            </li>
+            <li>
+              Grid dibagi 60 foto per halaman tanpa membatasi jumlah file.
+              Gunakan lompat foto atau pemilih halaman. Panel samping mengikuti
+              urutan dan filter aktif. Preview selalu memakai JPEG asli; gunakan
+              100% (1:1) untuk memeriksa fokus dan geser untuk melihat bagian
+              lain.
+            </li>
+            <li>
+              Nama dasar yang sama dicocokkan otomatis, misalnya IMG_001.JPG dan
+              IMG_001.CR3.
+            </li>
+            <li>
+              Pemindahan tidak menimpa file tujuan. Cadangkan file sumber
+              sebelum memindahkan.
+            </li>
+          </ol>
+        </Modal>
+      )}
+      {dialog === "recommend" && (
+        <Modal title="Terapkan rekomendasi seleksi?" onClose={closeDialog}>
+          <div className="stack">
+            <p>
+              {analysis.length} foto dianalisis. {recommendations.length} JPEG
+              direkomendasikan dari hasil kemiripan, ketajaman, dan pencahayaan.
+            </p>
+            <p>
+              Ini hanya mengubah tanda pilihan pada foto yang dianalisis.
+              Pilihan pada foto lain tetap dipertahankan. Tinjau ekspresi dan
+              momen secara manual sebelum memindahkan file.
+            </p>
+            <div className="button-row end">
+              <button className="button" onClick={closeDialog}>
+                Batal
+              </button>
+              <button
+                className="button primary"
+                onClick={() => {
+                  const analyzed = new Set(analysis.map((item) => item.id));
+                  changeSelection((old) => [
+                    ...old.filter((name) => !analyzed.has(name)),
+                    ...recommendations,
+                  ]);
+                  closeDialog();
+                  setGrid(true);
+                }}
+              >
+                Terapkan ke pilihan
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {dialog === "move" && (
+        <Modal title="Pindahkan file pilihan?" onClose={closeDialog}>
+          <div className="stack">
+            <p>
+              {selected.length} nama file beserta pasangan JPG/RAW akan
+              dipindahkan ke FILE_SORTED di dalam folder sumber. File tidak lagi
+              berada di lokasi awal.
+            </p>
+            <div className="notice warning">
+              Pastikan Anda memiliki cadangan. Jika ada konflik nama atau file
+              tidak ditemukan, proses dihentikan sebelum pemindahan dimulai.
+            </div>
+            {progress && <p role="status">{progress}</p>}
+            <div className="button-row end">
+              <button className="button" disabled={busy} onClick={closeDialog}>
+                Batal
+              </button>
+              <button
+                className="button primary"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const result = await fileSorterService.autoSort(
+                      folder,
+                      selected,
+                      (value) =>
+                        setProgress(
+                          `${value.percent}% · ${value.movedCount} file dipindahkan`,
+                        ),
+                    );
+                    if (!result.success)
+                      throw new Error(result.error || "Pemindahan gagal.");
+                    toast.success(`${result.moved} file dipindahkan.`);
+                    setDialog(null);
+                    await load(folder);
+                  } catch (err) {
+                    const message = (err as Error).message;
+                    setDialog(null);
+                    await load(folder);
+                    setError(message);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {busy ? "Memindahkan…" : "Ya, pindahkan file"}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
-};
-
-export default ManualSorter;
+}

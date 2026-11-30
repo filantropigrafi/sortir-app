@@ -1,194 +1,151 @@
-
-import React, { useState, useEffect, Suspense, lazy } from 'react';
-import { motion } from 'framer-motion';
-import toast from 'react-hot-toast';
-import { AppRole } from './types/index';
-import { firebaseService } from './services/firebase';
-import ErrorBoundary from './components/ErrorBoundary';
-
-const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
-const AdminLogin = lazy(() => import('./components/AdminLogin'));
-const ClientAccess = lazy(() => import('./components/ClientAccess'));
-const ClientGallery = lazy(() => import('./components/ClientGallery'));
-const ManualSorter = lazy(() => import('./components/ManualSorter'));
-
-const App: React.FC = () => {
-  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
-  const [activeClientSession, setActiveClientSession] = useState<any>(null);
-  const [view, setView] = useState<'default' | 'manual-sorter'>('default');
-  const [isAdminPath, setIsAdminPath] = useState(false);
-  const [authChecked, setAuthChecked] = useState(false);
-  const [isRestoringSession, setIsRestoringSession] = useState(true);
-
-  // Check auth state on mount
+import { lazy, Suspense, useEffect, useState } from "react";
+import toast from "react-hot-toast";
+import type { PhotoSession } from "./types/index";
+import { firebaseService } from "./services/firebase";
+import ErrorBoundary from "./components/ErrorBoundary";
+const AdminDashboard = lazy(() => import("./components/AdminDashboard"));
+const AdminLogin = lazy(() => import("./components/AdminLogin"));
+const ClientAccess = lazy(() => import("./components/ClientAccess"));
+const ClientGallery = lazy(() => import("./components/ClientGallery"));
+const ManualSorter = lazy(() => import("./components/ManualSorter"));
+function Loading({ text = "Menyiapkan ruang foto…" }: { text?: string }) {
+  return (
+    <div className="app-loading" role="status">
+      <span className="loader" />
+      <p>{text}</p>
+    </div>
+  );
+}
+function savedSession() {
+  try {
+    return localStorage.getItem("clientSessionId");
+  } catch {
+    return null;
+  }
+}
+function rememberSession(id: string | null) {
+  try {
+    if (id) localStorage.setItem("clientSessionId", id);
+    else localStorage.removeItem("clientSessionId");
+  } catch {
+    /* Gallery access remains available when browser storage is blocked. */
+  }
+}
+export default function App() {
+  const [authenticated, setAuthenticated] = useState(false),
+    [authChecked, setAuthChecked] = useState(false);
+  const [adminPath, setAdminPath] = useState(
+    () => window.location.hash === "#admin",
+  );
+  const [session, setSession] = useState<PhotoSession | null>(null),
+    [restoring, setRestoring] = useState(true);
+  const [sorter, setSorter] = useState(false);
   useEffect(() => {
+    let mounted = true;
+    const timeout = window.setTimeout(() => {
+      if (mounted) setAuthChecked(true);
+    }, 5000);
     const unsubscribe = firebaseService.getAuth().onAuthStateChanged((user) => {
-      setIsAdminAuthenticated(!!user);
+      if (!mounted) return;
+      setAuthenticated(!!user);
       setAuthChecked(true);
+      window.clearTimeout(timeout);
     });
-    
-    return unsubscribe;
+    return () => {
+      mounted = false;
+      window.clearTimeout(timeout);
+      unsubscribe();
+    };
   }, []);
-
-  // Restore client session from localStorage
   useEffect(() => {
-    const restoreSession = async () => {
-      const savedSessionId = localStorage.getItem('clientSessionId');
-      if (savedSessionId) {
+    const changed = () => {
+      setAdminPath(window.location.hash === "#admin");
+      setSorter(false);
+    };
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
+  useEffect(() => {
+    let mounted = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const restore = async () => {
+      const id = savedSession();
+      if (id) {
         try {
-          const session = await firebaseService.getSessionById(savedSessionId);
-          if (session) {
-            setActiveClientSession(session);
-          } else {
-            localStorage.removeItem('clientSessionId');
-          }
-        } catch (error) {
-          console.error('Failed to restore session:', error);
-          localStorage.removeItem('clientSessionId');
+          const restored = await Promise.race([
+            firebaseService.getSessionById(id),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("Timeout")), 4000);
+            }),
+          ]);
+          if (!mounted) return;
+          if (restored) setSession(restored);
+          else rememberSession(null);
+        } catch (err) {
+          if (mounted && err instanceof Error && err.message === "EXPIRED")
+            rememberSession(null);
+        } finally {
+          clearTimeout(timer);
         }
       }
-      setIsRestoringSession(false);
+      if (mounted) setRestoring(false);
     };
-    
-    restoreSession();
-  }, []);
-
-  // Simple hash-based router for security and separation
-  useEffect(() => {
-    const handleHashChange = () => {
-      setIsAdminPath(window.location.hash === '#admin');
+    restore();
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
     };
-    
-    // Initial check
-    handleHashChange();
-    
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
-
-  // Show loading while checking auth
-  if (!authChecked || isRestoringSession) {
-    return (
-      <div className="min-h-screen bg-[#FDFDFD] flex items-center justify-center">
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-          className="w-8 h-8 border-2 border-stone-300 border-t-stone-600 rounded-full"
-        />
-      </div>
-    );
-  }
-
+  const logout = async () => {
+    try {
+      await firebaseService.logoutAdmin();
+      setAuthenticated(false);
+      setSorter(false);
+      toast.success("Anda sudah keluar akun.");
+    } catch {
+      toast.error("Belum berhasil keluar akun. Periksa koneksi dan coba lagi.");
+    }
+  };
+  if ((adminPath && !authChecked) || (!adminPath && restoring))
+    return <Loading />;
   return (
     <ErrorBoundary>
-      <Suspense
-        fallback={
-          <div className="min-h-screen bg-[#FDFDFD] flex items-center justify-center">
-            <motion.div
-              animate={{ rotate: 360 }}
-              transition={{ duration: 1, repeat: Infinity, ease: "linear" }}
-              className="w-8 h-8 border-2 border-stone-300 border-t-stone-600 rounded-full"
+      <Suspense fallback={<Loading />}>
+        {adminPath ? (
+          !authenticated ? (
+            <AdminLogin
+              onLoginSuccess={() => setAuthenticated(true)}
+              onBack={() => {
+                window.location.hash = "";
+              }}
             />
-          </div>
-        }
-      >
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.5 }}
-        >
-          {/* Admin Flow */}
-          {isAdminPath ? (
-            <>
-              {!isAdminAuthenticated ? (
-                <motion.div
-                  key="admin-login"
-                  initial={{ opacity: 0, x: -20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ duration: 0.3 }}
-                >
-                  <AdminLogin 
-                    onLoginSuccess={() => {
-                      setIsAdminAuthenticated(true);
-                      toast.success('Welcome to Admin Dashboard');
-                    }} 
-                    onBack={() => {
-                      window.location.hash = '';
-                      toast.success('Redirected to Client Portal');
-                    }} 
-                  />
-                </motion.div>
-              ) : view === 'manual-sorter' ? (
-                <motion.div
-                  key="manual-sorter"
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ duration: 0.3 }}
-                >
-                  <ManualSorter onBack={() => setView('default')} />
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="admin-dashboard"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.3 }}
-                >
-                  <AdminDashboard 
-                    onLogout={() => {
-                      setIsAdminAuthenticated(false);
-                      toast.success('Logged out successfully');
-                    }} 
-                    onOpenManualSorter={() => {
-                      setView('manual-sorter');
-                      toast.success('Opening Manual Sorter...');
-                    }} 
-                  />
-                </motion.div>
-              )}
-            </>
+          ) : sorter ? (
+            <ManualSorter onBack={() => setSorter(false)} />
           ) : (
-            <>
-              {/* Client Flow (Default) */}
-              {!activeClientSession ? (
-                <motion.div
-                  key="client-access"
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3 }}
-                >
-                  <ClientAccess 
-                    onAccessSuccess={(session) => {
-                      localStorage.setItem('clientSessionId', session.id);
-                      setActiveClientSession(session);
-                      toast.success('Access granted! Loading your gallery...');
-                    }} 
-                    onBack={() => {}} // No back needed for clients
-                  />
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="client-gallery"
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ duration: 0.3 }}
-                >
-                  <ClientGallery 
-                    session={activeClientSession} 
-                    onExit={() => {
-                      localStorage.removeItem('clientSessionId');
-                      setActiveClientSession(null);
-                      toast.success('Session ended. Thank you!');
-                    }} 
-                  />
-                </motion.div>
-              )}
-            </>
-          )}
-        </motion.div>
+            <AdminDashboard
+              onLogout={logout}
+              onOpenManualSorter={() => setSorter(true)}
+            />
+          )
+        ) : !session ? (
+          <ClientAccess
+            onAccessSuccess={(value) => {
+              rememberSession(value.id);
+              setSession(value);
+            }}
+            onBack={() => {}}
+          />
+        ) : (
+          <ClientGallery
+            key={session.id}
+            session={session}
+            onExit={() => {
+              rememberSession(null);
+              setSession(null);
+            }}
+          />
+        )}
       </Suspense>
     </ErrorBoundary>
   );
-};
-
-export default App;
+}

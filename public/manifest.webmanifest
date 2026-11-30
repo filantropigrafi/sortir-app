@@ -1,13 +1,13 @@
 {
-  "name": "PhotoSort Studio",
-  "short_name": "PhotoSort",
-  "description": "Professional photo selection and management platform",
+  "name": "Sortir Studio",
+  "short_name": "Sortir",
+  "description": "Galeri pilihan foto dan ruang kerja studio",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#FDFDFD",
-  "theme_color": "#1a1a1a",
-  "orientation": "portrait-primary",
+  "background_color": "#f8f5f1",
+  "theme_color": "#79583f",
+  "orientation": "any",
   "lang": "id",
   "icons": [
     {
